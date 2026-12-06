@@ -3,12 +3,13 @@ import { createHash } from 'node:crypto'
 import { createReadStream, createWriteStream, existsSync } from 'node:fs'
 import { chmod, mkdir, readdir, rm, writeFile } from 'node:fs/promises'
 import { get as httpsGet } from 'node:https'
-import { dirname, join } from 'node:path'
-import { arch, platform } from 'node:os'
+import { basename, dirname, join } from 'node:path'
+import { arch, homedir, platform } from 'node:os'
 import { pipeline } from 'node:stream/promises'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import type { InternetTunnelInstance } from './internet-tunnel'
+import type { NamedTunnelConfig } from './tunnel-config-store'
 
 const execFileAsync = promisify(execFile)
 
@@ -436,4 +437,141 @@ function openCloudflareQuickTunnel(options: {
       )
     })
   })
+}
+
+export function buildNamedTunnelArgs(options: { name: string; configPath: string }): string[] {
+  return ['tunnel', 'run', options.name, '--config', options.configPath]
+}
+
+export function buildNamedTunnelConfigYaml(options: {
+  credentials: string
+  hostname: string
+  port: number
+}): string {
+  // `tunnel create` writes the credentials as `<UUID>.json`; the config's `tunnel:`
+  // line needs that same UUID, so derive it from the credentials filename rather than
+  // persisting a separate field the durable store does not carry.
+  const tunnelId = basename(options.credentials, '.json')
+  return [
+    `tunnel: ${tunnelId}`,
+    `credentials-file: ${options.credentials}`,
+    `ingress:`,
+    `  - hostname: ${options.hostname}`,
+    `    service: http://127.0.0.1:${options.port}`,
+    `  - service: http_status:404`
+  ].join('\n')
+}
+
+export async function startCloudflareNamedTunnel(options: {
+  port: number
+  config: NamedTunnelConfig
+  binaryPath: string
+  timeoutMs?: number
+  log?: (message: string) => void
+  spawnProcess?: (
+    command: string,
+    args: readonly string[],
+    options: { stdio: ['ignore', 'pipe', 'pipe']; windowsHide: boolean }
+  ) => CloudflareTunnelProcess
+}): Promise<CloudflareTunnelInstance> {
+  const { port, config, binaryPath, timeoutMs = 30_000, log } = options
+  const spawnProcess = options.spawnProcess ?? spawn
+  // Reuse the credentials directory for the config YAML: it already exists (setup wrote
+  // the credentials there) and a stable path survives restarts without temp cleanup.
+  const configPath = join(dirname(config.credentialsPath), `${config.name}.yml`)
+  const yaml = buildNamedTunnelConfigYaml({ credentials: config.credentialsPath, hostname: config.hostname, port })
+  await mkdir(dirname(configPath), { recursive: true })
+  await writeFile(configPath, yaml, { mode: 0o600 })
+  const args = buildNamedTunnelArgs({ name: config.name, configPath })
+
+  return new Promise((resolvePromise, rejectPromise) => {
+    let resolved = false
+    let pending = ''
+    let registered = false
+    const child = spawnProcess(binaryPath, args, {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true
+    })
+
+    const cleanup = () => {
+      try {
+        terminateChildProcess(child)
+      } catch {
+        // The process may already be gone; stopping the tunnel still has to settle.
+      }
+    }
+
+    let timeoutTimer: ReturnType<typeof setTimeout> | undefined
+    const fail = (error: Error) => {
+      if (resolved) return
+      resolved = true
+      clearTimeout(timeoutTimer)
+      cleanup()
+      rejectPromise(error)
+    }
+
+    timeoutTimer = setTimeout(
+      () => fail(new Error(`Cloudflare Named Tunnel timed out after ${timeoutMs / 1000}s`)),
+      timeoutMs
+    )
+
+    const handleOutput = (chunk: Buffer | string) => {
+      const text = `${pending}${chunk.toString()}`
+      pending = text.slice(-200)
+      // A Named Tunnel serves its configured hostname once the edge connection
+      // registers; unlike a Quick Tunnel the URL is known up front, not parsed.
+      if (CLOUDFLARE_TUNNEL_REGISTERED.test(text)) registered = true
+      if (!registered || resolved) return
+      resolved = true
+      clearTimeout(timeoutTimer)
+      const url = `https://${config.hostname}`
+      log?.(`[cloudflared] Named Tunnel online: ${url}`)
+      resolvePromise({
+        provider: 'cloudflare',
+        url,
+        process: child as InternetTunnelInstance['process'],
+        stop: async () => {
+          cleanup()
+        }
+      })
+    }
+
+    child.stdout?.on('data', handleOutput)
+    child.stderr?.on('data', handleOutput)
+
+    child.once('error', (err) => {
+      fail(err)
+    })
+
+    child.once('close', (code, signal) => {
+      fail(new Error(`cloudflared exited unexpectedly with code ${code}, signal ${signal}`))
+    })
+  })
+}
+
+/**
+ * One-time Named Tunnel setup (009 §5.8 #1): `tunnel login` writes `cert.pem`,
+ * `tunnel create <name>` writes the `<UUID>.json` credentials, and
+ * `tunnel route dns <name> <hostname>` binds the stable hostname. `tunnel login`
+ * is interactive (opens a browser), so this is not covered by the unit suite.
+ */
+export async function runNamedTunnelSetup(options: {
+  binaryPath: string
+  name: string
+  hostname: string
+  log?: (message: string) => void
+}): Promise<NamedTunnelConfig> {
+  const { binaryPath, name, hostname, log } = options
+  log?.('[cloudflared] setup: tunnel login (authorize in browser)')
+  await execFileAsync(binaryPath, ['tunnel', 'login'], { timeout: 300_000 })
+  log?.(`[cloudflared] setup: tunnel create ${name}`)
+  const { stdout: createStdout } = await execFileAsync(binaryPath, ['tunnel', 'create', name], { timeout: 60_000 })
+  const uuidMatch =
+    createStdout.match(/Created tunnel ([0-9a-f-]{36})/i) ?? createStdout.match(/([0-9a-f-]{36})\.json/i)
+  const tunnelId = uuidMatch?.[1]
+  if (!tunnelId) throw new Error(`cloudflared tunnel create did not report a tunnel UUID: ${createStdout}`)
+  const credentialsPath = join(homedir(), '.cloudflared', `${tunnelId}.json`)
+  log?.(`[cloudflared] setup: tunnel route dns ${name} ${hostname}`)
+  await execFileAsync(binaryPath, ['tunnel', 'route', 'dns', name, hostname], { timeout: 60_000 })
+  return { name, credentialsPath, hostname }
 }

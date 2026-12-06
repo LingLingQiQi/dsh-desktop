@@ -19,6 +19,9 @@ import { RepairAgentService } from '../repair-agent'
 import { RepairSessionStore } from '../recovery/repair-agent-sessions'
 import { LanMobileBridge } from '../mobile/lan-mobile-bridge'
 import { createFilePairingPinStore, pairingPinStorePath } from '../mobile/pairing-pin-store'
+import { createTunnelConfigStore, namedTunnelConfigPath } from '../mobile/tunnel-config-store'
+import { ensureCloudflaredBinary, startCloudflareNamedTunnel, startCloudflareQuickTunnel } from '../mobile/cloudflared-tunnel'
+import { pickTunnelCreator } from './named-tunnel-wiring'
 import { ensureSafeModeProfile, SAFE_MODE_PROFILE } from '../recovery/safe-mode-profile'
 import { checkForUpdates, getUpdateStatus, registerUpdateHandlers, startUpdateManager } from '../update/update-manager'
 import { aboutDetail, bundledHarnessVersion } from '../version-info'
@@ -1132,6 +1135,9 @@ async function main(): Promise<void> {
     })
   })
   let mobileWindow: BrowserWindow | undefined
+  // Shared by the bridge options and the injected named-tunnel creator below (009 §5.8 #3-4).
+  const cloudflaredCacheDir = join(app.getPath('userData'), 'bin')
+  const tunnelLog = (message: string): void => { console.warn(message) }
   const mobileBridge = safeMode ? undefined : new LanMobileBridge({
     // Constructed before startDesktopProduct. Resolve the extension when the
     // bridge starts, after the product runtime exists.
@@ -1142,9 +1148,9 @@ async function main(): Promise<void> {
     locale: () => legacyLocale(menuLocale),
     ...(iconPath === undefined ? {} : { appIconPath: iconPath }),
     ...(brandLogos === undefined ? {} : { brandLogoPaths: brandLogos }),
-    cloudflaredCacheDir: join(app.getPath('userData'), 'bin'),
+    cloudflaredCacheDir,
     forceCloudflareFailure: process.env.DSH_TUNNEL_FORCE_PINGGY === '1',
-    tunnelLog: message => { console.warn(message) },
+    tunnelLog,
     port: desktopMobilePort(app.isPackaged && !desktopDevelopmentBuild()),
     onReconnectRequested: () => {
       void openMobilePairing('reconnect').catch((error: unknown) => { console.error(error) })
@@ -1153,7 +1159,25 @@ async function main(): Promise<void> {
       if (window.isDestroyed()) return
       window.webContents.send(DESKTOP_IPC.mobileStatusChanged, { connected })
     },
-    pairingPinStore: createFilePairingPinStore(pairingPinStorePath(app.getPath('userData')))
+    pairingPinStore: createFilePairingPinStore(pairingPinStorePath(app.getPath('userData'))),
+    // 009 §5.8 #3: inject a named-tunnel creator so a persisted named config yields a stable
+    // hostname; otherwise fall back to the ephemeral Quick Tunnel. Binary resolution mirrors the
+    // bridge's default startCloudflareInstance (lan-mobile-bridge.ts:430-442) — injected here to
+    // avoid forking the bridge body (009 risk (p)).
+    createCloudflareTunnel: pickTunnelCreator({
+      store: createTunnelConfigStore(namedTunnelConfigPath(app.getPath('userData'))),
+      named: async (config, port) => startCloudflareNamedTunnel({
+        port,
+        config,
+        binaryPath: await ensureCloudflaredBinary({ cacheDir: cloudflaredCacheDir }),
+        log: tunnelLog
+      }),
+      quickFallback: async (port) => startCloudflareQuickTunnel({
+        port,
+        binaryPath: await ensureCloudflaredBinary({ cacheDir: cloudflaredCacheDir }),
+        log: tunnelLog
+      })
+    })
   })
   stopRecoveredHost = async () => {
     await backend.stop()
@@ -1545,7 +1569,11 @@ async function main(): Promise<void> {
   backendReady = true
   if (hostUrl() === undefined) throw new Error('Desktop Host is unavailable')
   if (mobileBridge !== undefined) {
-    void mobileBridge.start().catch((error: unknown) => { console.error(error) })
+    // 009 §5.8 #4: start the internet tunnel at app boot (24/7 stable hostname), not only when
+    // the pairing window opens (mobile-window.ts:84). Named config → stable hostname across restarts.
+    void mobileBridge.start()
+      .then(() => mobileBridge.toggleTunnel(true))
+      .catch((error: unknown) => { console.error(error) })
   }
   const opened = await loadDesktopPage(window, `${SCHEME}://app/`)
   if (!opened) {

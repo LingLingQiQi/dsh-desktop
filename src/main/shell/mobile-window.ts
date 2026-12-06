@@ -81,6 +81,8 @@ async function openMobilePairing(options: MobilePairingOptions): Promise<Browser
   window.focus()
   // Start without awaiting before requesting HTML, so the first page already
   // selects internet mode and renders download/tunnel progress (or its error).
+  // The tunnel is also started at app boot (009 §5.8 #4) for a 24/7 stable hostname;
+  // this toggle remains for the pairing window's progress display and is idempotent when active.
   if (options.reason !== 'reconnect' && shouldOpenInternetTunnel(snapshot)) {
     void options.bridge.toggleTunnel(true).catch((error: unknown) => {
       console.error('[mobile-pairing] Failed to enable internet pairing:', error)
