@@ -69,6 +69,8 @@ export interface ProfilePluginCommandOptions {
    */
   hideConsoleBootstrapPath?: string
   environment?: NodeJS.ProcessEnv
+  /** Profile to operate on; defaults to 'web' for backward compatibility. */
+  profile?: string
 }
 
 /** What a package command needs besides the dsh entry: the runtime, pnpm and shims. */
@@ -114,8 +116,8 @@ export function buildProfilePluginRemoveArguments(
  * path out of a damaged profile into another way to stay in it. The manifest
  * is what the profile is meant to be; the lockfile follows it.
  */
-export function buildProfileInstallArguments(dshEntryPath: string): string[] {
-  return [dshEntryPath, 'plugin', '--profile', PROFILE, 'install', '--no-frozen-lockfile']
+export function buildProfileInstallArguments(dshEntryPath: string, profile: string = PROFILE): string[] {
+  return [dshEntryPath, 'plugin', '--profile', profile, 'install', '--no-frozen-lockfile']
 }
 
 export function buildPnpmShimCommand(options: PackageCommandRuntime): string[] {
@@ -361,7 +363,34 @@ export async function installProfileDependenciesWithDsh(
   options: ProfilePluginCommandOptions,
   timeoutMs = REPAIR_CAP_MS
 ): Promise<ProfilePluginCommandResult> {
-  return runProfileCommand(options, buildProfileInstallArguments(options.dshEntryPath), 'Profile repair', timeoutMs)
+  const profile = options.profile ?? PROFILE
+  return runProfileCommand(options, buildProfileInstallArguments(options.dshEntryPath, profile), 'Profile repair', timeoutMs)
+}
+
+/**
+ * Install a profile's declared dependencies by running pnpm directly in the
+ * profile directory, rather than through the dsh CLI. The dsh CLI's `plugin`
+ * command guards the `desktop` profile as Electron-managed, so the personal-
+ * agent launcher — driven by the Electron app itself — installs the linked
+ * dsh-superagent bundle and its traex-bridge peer the same direct way the
+ * market installer does, through the generation-aware pnpm runner. The dsh
+ * entry is not invoked; it is accepted only to satisfy the shared options type.
+ */
+export async function installProfileDependenciesDirectPnpm(
+  options: ProfilePluginCommandOptions,
+  timeoutMs = REPAIR_CAP_MS
+): Promise<ProfilePluginCommandResult> {
+  const profile = options.profile ?? PROFILE
+  const profileDirectory = join(options.dshHome, 'profiles', profile)
+  const command = buildPnpmShimCommand(options)
+  const requiredPaths = [options.nodeExecutablePath, options.pnpmEntryPath, ...command]
+  if (requiredPaths.some((path) => !existsSync(path))) {
+    return { ok: false, detail: 'The bundled Node.js, pnpm, or pnpm runner was not found.' }
+  }
+  if (!existsSync(profileDirectory)) {
+    return { ok: false, detail: `The ${profile} profile directory was not found.` }
+  }
+  return runProfileCommandProcess(options, [...command, 'install', '--no-frozen-lockfile'], profileDirectory, 'Profile install', timeoutMs)
 }
 
 async function runProfileCommand(
@@ -380,11 +409,29 @@ async function runProfileCommand(
     return { ok: false, detail: 'The bundled DSH, Node.js, or pnpm runtime was not found.' }
   }
 
-  const profileDirectory = join(options.dshHome, 'profiles', PROFILE)
+  const profile = options.profile ?? PROFILE
+  const profileDirectory = join(options.dshHome, 'profiles', profile)
   if (!existsSync(profileDirectory)) {
-    return { ok: false, detail: 'The web profile directory was not found.' }
+    return { ok: false, detail: `The ${profile} profile directory was not found.` }
   }
 
+  return runProfileCommandProcess(options, commandArguments, profileDirectory, label, timeoutMs, idleTimeoutMs)
+}
+
+/**
+ * Spawn a profile command in its directory, sampling the install tree for
+ * progress and killing a stalled run. Shared by the dsh-CLI route (which
+ * forwards to pnpm through the dsh `plugin` command) and the direct-pnpm
+ * route; each caller validates the runtimes its own command needs.
+ */
+async function runProfileCommandProcess(
+  options: ProfilePluginCommandOptions,
+  commandArguments: string[],
+  profileDirectory: string,
+  label: string,
+  timeoutMs: number,
+  idleTimeoutMs: number = IDLE_TIMEOUT_MS
+): Promise<ProfilePluginCommandResult> {
   try {
     const environment = await packageCommandEnvironment(options)
 

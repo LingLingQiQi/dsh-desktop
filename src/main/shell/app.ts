@@ -9,11 +9,13 @@ import { DesktopStorageManager } from '../profile/desktop-storage'
 import { prepareGenerationsForLaunch } from '../profile/generation-launch'
 import { FATAL_REPORT_NAME, recordFatalFailure, redactFatalText } from '../recovery/fatal-entry'
 import { migrateWebProfile } from '../profile/profile-rename'
+import { bytedRegistryUrl, ensurePersonalAgentBundleDeclaration, ensurePersonalAgentNpmrc, personalAgentBundlePath } from '../profile/personal-agent-bundle'
+import { installProfileDependenciesDirectPnpm } from '../profile/profile-plugin-command'
 import { desktopDiagnostics, initializeDesktopService } from '../desktop-service'
 import { emptyGpuExitContext, type GpuExitContext } from '../gpu-fallback'
 import { appBundlePathFromExecutable, quarantineAppBundleLaunchAgents } from '../desktop-service/launch-agent-audit'
 import { DESKTOP_SCHEME, installDesktopProtocol } from '../desktop-protocol'
-import { normalRelaunchArguments, relaunchArguments, shouldStartInSafeMode } from '../safe-mode'
+import { normalRelaunchArguments, relaunchArguments, shouldStartInSafeMode, shouldUsePersonalAgent } from '../safe-mode'
 import { RepairDrafts } from '../repair-drafts'
 import { RepairAgentService } from '../repair-agent'
 import { RepairSessionStore } from '../recovery/repair-agent-sessions'
@@ -536,6 +538,7 @@ async function main(): Promise<void> {
     return
   }
   const safeMode = process.env.DSH_DESKTOP_SAFE_MODE === '1' || shouldStartInSafeMode(process.argv)
+  const personalAgent = !safeMode && shouldUsePersonalAgent(process.argv)
   const harnessLog = new HarnessLog(join(app.getPath('logs'), 'harness.log'))
   const crashUpload = createCrashUpload({
     diagnostics: () => desktopDiagnostics,
@@ -758,8 +761,18 @@ async function main(): Promise<void> {
     if (imported !== 'not-offered') await showSplash(window, splashPage)
   }
   await migrateWebProfile(dshHome)
+  const personalAgentBundle = personalAgent ? personalAgentBundlePath() : undefined
+  const personalAgentStateDir = personalAgentBundle !== undefined
+    ? (process.env.DSH_DESKTOP_PERSONAL_AGENT_STATE_DIR ?? join(app.getPath('home'), '.dsh-superagent-state'))
+    : undefined
+  const personalAgentGhCli = personalAgentBundle !== undefined
+    ? join(personalAgentBundle, '.artifacts', 'dev-gh-standin.sh')
+    : undefined
   const productPatch = await writeDesktopProductPatch(dshHome, safeMode ? 'safe' : 'desktop', readDesktopPackageMetadata(), {
-    skipBlockingHmr: skipBlockingWindowsDevHmr(app.isPackaged, process.platform)
+    skipBlockingHmr: skipBlockingWindowsDevHmr(app.isPackaged, process.platform),
+    personalAgent,
+    personalAgentStateDir,
+    personalAgentGhCli
   })
   const paths = resolveDesktopPaths(dshHome)
   const projectDir = safeMode ? await ensureSafeModeProfile(dshHome, 'desktop') : paths.profile
@@ -767,6 +780,32 @@ async function main(): Promise<void> {
     onError: (error, context) => { console.error(`[desktop-storage] ${context}:`, error) }
   })
   if (!safeMode) await prepareGenerationsForLaunch(dshHome, line => { console.error(line) }, 'desktop')
+
+  if (personalAgent && personalAgentBundle !== undefined) {
+    try {
+      const declared = await ensurePersonalAgentBundleDeclaration(dshHome, personalAgentBundle)
+      await ensurePersonalAgentNpmrc(dshHome, bytedRegistryUrl())
+      if (declared) console.info('[desktop] personal agent bundle declared; installing profile dependencies')
+      const dshEntry = join(app.getAppPath(), 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js')
+      const pnpm = pnpmEntryPath(app.getAppPath(), existsSync)
+      if (!existsSync(dshEntry) || pnpm === undefined) {
+        console.error('[desktop] personal agent: bundled dsh or pnpm not found, skipping dependency install')
+      } else {
+        const result = await installProfileDependenciesDirectPnpm({
+          dshHome,
+          dshEntryPath: dshEntry,
+          nodeExecutablePath: electronNodeExecutable(process.execPath),
+          pnpmEntryPath: pnpm,
+          pnpmRunnerPath: pluginPnpmRunnerPath(app.getAppPath()),
+          hideConsoleBootstrapPath: packagedPagePath('windows-hide-console-import.mjs'),
+          profile: 'desktop'
+        })
+        if (!result.ok) console.error(`[desktop] personal agent dependency install failed: ${result.detail ?? 'unknown'}`)
+      }
+    } catch (error: unknown) {
+      console.error('[desktop] personal agent bundle setup failed:', error)
+    }
+  }
   flushOnClose = () => { desktopStorage.flushSync() }
   const runtimeDir = app.getAppPath()
   const hostEntry = fileURLToPath(new URL('./host.js', import.meta.url))

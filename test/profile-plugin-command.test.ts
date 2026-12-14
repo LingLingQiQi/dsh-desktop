@@ -4,10 +4,13 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   buildPnpmShimCommand,
+  buildProfileInstallArguments,
   buildProfilePluginCommandEnvironment,
   buildProfilePluginRemoveArguments,
   diagnosticLine,
   ensureProfilePnpmShim,
+  installProfileDependenciesDirectPnpm,
+  installProfileDependenciesWithDsh,
   removeProfilePluginWithDsh
 } from '../src/main/profile/profile-plugin-command'
 import { electronNodeExecutable } from '../src/main/shell/backend/electron-node-executable'
@@ -156,6 +159,94 @@ describe('profile-plugin-command', () => {
       '@example/plugin'
     )).resolves.toEqual({ ok: true })
   }, 10_000)
+
+  it('installs the desktop profile when profile:desktop is requested', async () => {
+    // The profile option must reach both the spawned argv (--profile desktop)
+    // and the directory the command runs in (profiles/desktop). A pure unit
+    // test of buildProfileInstallArguments covers the argv; this covers the
+    // full path through installProfileDependenciesWithDsh, which the personal
+    // agent launcher calls with profile:'desktop'.
+    const profileDirectory = join(testDir, 'profiles', 'desktop')
+    const reportPath = join(testDir, 'install-report.json')
+    const dshEntryPath = join(testDir, 'fake-install-dsh.mjs')
+    await mkdir(profileDirectory, { recursive: true })
+    await writeFile(
+      dshEntryPath,
+      `
+        import { writeFileSync } from 'node:fs'
+        writeFileSync(${JSON.stringify(reportPath)}, JSON.stringify({ argv: process.argv.slice(2) }))
+        process.exit(0)
+      `,
+      'utf8'
+    )
+
+    const result = await installProfileDependenciesWithDsh({
+      dshHome: testDir,
+      dshEntryPath,
+      nodeExecutablePath: TEST_NODE_EXECUTABLE,
+      pnpmEntryPath: join(process.cwd(), 'node_modules', 'pnpm', 'bin', 'pnpm.cjs'),
+      environment: process.env,
+      profile: 'desktop'
+    })
+
+    expect(result).toEqual({ ok: true })
+    expect(JSON.parse(await readFile(reportPath, 'utf8')).argv).toEqual([
+      'plugin', '--profile', 'desktop', 'install', '--no-frozen-lockfile'
+    ])
+  })
+
+  it('installs the desktop profile by running pnpm directly, bypassing the dsh CLI guard', async () => {
+    // The dsh CLI refuses `plugin --profile desktop` (Electron-managed), so the
+    // personal-agent launcher runs pnpm directly through the generation-aware
+    // runner. Assert the spawned argv is the runner + pnpm entry + install args,
+    // not the dsh bin.
+    const profileDirectory = join(testDir, 'profiles', 'desktop')
+    const reportPath = join(testDir, 'direct-install-report.json')
+    const runnerPath = join(testDir, 'fake-pnpm-runner.mjs')
+    const pnpmEntryPath = join(testDir, 'fake-pnpm.cjs')
+    const dshEntryPath = join(testDir, 'unused-dsh.mjs')
+    await mkdir(profileDirectory, { recursive: true })
+    await writeFile(
+      runnerPath,
+      `
+        import { writeFileSync } from 'node:fs'
+        writeFileSync(${JSON.stringify(reportPath)}, JSON.stringify({ argv: process.argv.slice(2) }))
+        process.exit(0)
+      `,
+      'utf8'
+    )
+    await writeFile(pnpmEntryPath, "module.exports = {}\n", 'utf8')
+    await writeFile(dshEntryPath, "export {}\n", 'utf8')
+
+    const result = await installProfileDependenciesDirectPnpm({
+      dshHome: testDir,
+      dshEntryPath,
+      nodeExecutablePath: TEST_NODE_EXECUTABLE,
+      pnpmEntryPath,
+      pnpmRunnerPath: runnerPath,
+      environment: process.env,
+      profile: 'desktop'
+    })
+
+    expect(result).toEqual({ ok: true })
+    expect(JSON.parse(await readFile(reportPath, 'utf8')).argv).toEqual([
+      pnpmEntryPath, 'install', '--no-frozen-lockfile'
+    ])
+  }, 30_000)
+})
+
+describe('buildProfileInstallArguments', () => {
+  it('targets the requested profile and allows a moving lockfile', () => {
+    expect(buildProfileInstallArguments('/app/dsh/bin.js', 'desktop')).toEqual([
+      '/app/dsh/bin.js', 'plugin', '--profile', 'desktop', 'install', '--no-frozen-lockfile'
+    ])
+  })
+
+  it('defaults to the web profile for callers that have not opted in', () => {
+    expect(buildProfileInstallArguments('/app/dsh/bin.js')).toEqual([
+      '/app/dsh/bin.js', 'plugin', '--profile', 'web', 'install', '--no-frozen-lockfile'
+    ])
+  })
 })
 
 describe('profile pnpm shim and failure reporting', () => {

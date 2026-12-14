@@ -12,7 +12,7 @@ interface DesktopInsertRow {
 }
 
 type DesktopPatchEntry =
-  | { id: string, disabled: true }
+  | { id: string, disabled: boolean, config?: Record<string, unknown> }
   | { id: string, config: Record<string, unknown> }
   | { insert: readonly DesktopInsertRow[] }
 
@@ -74,6 +74,25 @@ function desktopNormalRows(): DesktopInsertRow[] {
   ]
 }
 
+/**
+ * Personal-agent overlay on the dsh-superagent bundle layer. The bundle inserts
+ * dsh-superagent without stateDir (the profile must supply it, else the plugin
+ * refuses to start) and inserts the desktop/office/github sources disabled; the
+ * rows here supply stateDir and re-enable the sources. GitHub is enabled with a
+ * dev stand-in gh because superagent setup's resolveDeployment probes run
+ * unconditionally rather than being gated by the source's enabled flag, so the
+ * stand-in config must be present for the orchestrator to activate; polling is
+ * silenced separately at runtime via PUT source:github enabled=false.
+ */
+function personalAgentConfigRows(stateDir: string, ghCliPath: string): DesktopPatchEntry[] {
+  return [
+    { id: 'dsh-superagent', config: { stateDir } },
+    { id: 'dsh-superagent-desktop', disabled: false },
+    { id: 'dsh-superagent-office', disabled: false },
+    { id: 'dsh-superagent-github', disabled: false, config: { repository: 'local/stand-in', cli: ghCliPath } }
+  ]
+}
+
 // Windows development only. The packaged overlay never includes this row.
 // @deepseek-ai/dsh-hmr waits forever for a watcher ready event on Windows.
 const WINDOWS_DEV_HMR_DISABLE_ENTRY: DesktopPatchEntry = {
@@ -84,14 +103,19 @@ const WINDOWS_DEV_HMR_DISABLE_ENTRY: DesktopPatchEntry = {
 function desktopPatchEntries(
   mode: DesktopProductPatchMode,
   metadata?: unknown,
-  options?: { skipBlockingHmr?: boolean }
+  options?: { skipBlockingHmr?: boolean, personalAgent?: boolean, personalAgentStateDir?: string, personalAgentGhCli?: string }
 ): DesktopPatchEntry[] {
   const insertRows: DesktopInsertRow[] = mode === 'safe'
     ? [DESKTOP_CLIENT_UI_ROW]
     : [DESKTOP_CLIENT_UI_ROW, ...declaredHostPluginRows(metadata), ...desktopNormalRows()]
+  const personalAgentRows = options?.personalAgent === true && mode !== 'safe'
+    && options.personalAgentStateDir !== undefined && options.personalAgentGhCli !== undefined
+    ? personalAgentConfigRows(options.personalAgentStateDir, options.personalAgentGhCli)
+    : []
   return [
     ...DESKTOP_PRODUCT_PATCH_BASE_ENTRIES,
     { insert: insertRows },
+    ...personalAgentRows,
     ...(options?.skipBlockingHmr === true ? [WINDOWS_DEV_HMR_DISABLE_ENTRY] : [])
   ]
 }
@@ -110,7 +134,7 @@ export async function writeDesktopProductPatch(
   dshHome: string,
   mode: DesktopProductPatchMode = 'desktop',
   metadata?: unknown,
-  options?: { skipBlockingHmr?: boolean }
+  options?: { skipBlockingHmr?: boolean, personalAgent?: boolean, personalAgentStateDir?: string, personalAgentGhCli?: string }
 ): Promise<string> {
   await mkdir(dshHome, { recursive: true })
   const path = join(dshHome, 'desktop-product.patch.yml')

@@ -113,4 +113,39 @@ describe('explicit Desktop product plugin selection', () => {
       await rm(home, { recursive: true, force: true })
     }
   })
+
+  it('adds the personal-agent overlay rows only when personal-agent is requested', async () => {
+    // The personal-agent rows live at the top level of the product patch (they
+    // override bundle entries by id), so they are read back as id-keyed entries
+    // rather than members of the `insert` block the rest of this suite checks.
+    const byId = (entries: unknown[], id: string) =>
+      entries.find(entry => (entry as { id?: string }).id === id)
+    const stateDir = '/home/user/.dsh-superagent-state'
+    const ghCli = '/bundle/.artifacts/dev-gh-standin.sh'
+
+    const home = await mkdtemp(join(tmpdir(), 'desktop-product-personal-'))
+    try {
+      const file = await writeDesktopProductPatch(home, 'desktop', declared, {
+        personalAgent: true, personalAgentStateDir: stateDir, personalAgentGhCli: ghCli
+      })
+      const entries = loadOverlayPatches('test', file)
+      // dsh-superagent gets the stateDir the bundle refuses to start without;
+      // the desktop/office/github sources the bundle inserts disabled are
+      // re-enabled here, with github pointed at a dev stand-in gh so the
+      // unconditional setup probe can succeed.
+      expect(byId(entries, 'dsh-superagent')).toMatchObject({ id: 'dsh-superagent', config: { stateDir } })
+      expect(byId(entries, 'dsh-superagent-desktop')).toMatchObject({ id: 'dsh-superagent-desktop', disabled: false })
+      expect(byId(entries, 'dsh-superagent-office')).toMatchObject({ id: 'dsh-superagent-office', disabled: false })
+      expect(byId(entries, 'dsh-superagent-github')).toMatchObject({
+        id: 'dsh-superagent-github', disabled: false, config: { repository: 'local/stand-in', cli: ghCli }
+      })
+
+      // Without the flag, none of the personal-agent rows are emitted.
+      const plain = await writeDesktopProductPatch(home, 'desktop', declared)
+      const plainEntries = loadOverlayPatches('test', plain)
+      expect(plainEntries.some(entry => (entry as { id?: string }).id?.startsWith('dsh-superagent'))).toBe(false)
+    } finally {
+      await rm(home, { recursive: true, force: true })
+    }
+  })
 })

@@ -117,6 +117,11 @@ export function shouldStartInSafeMode(argv: readonly string[]): boolean {
   return argv.includes('--safe-mode')
 }
 
+/** Whether the launcher asked for the personal-agent superagent bundle on the desktop profile. */
+export function shouldUsePersonalAgent(argv: readonly string[]): boolean {
+  return argv.includes('--personal-agent')
+}
+
 /** Arguments for a new process that starts in Safe Mode and keeps the current launch flags. */
 export function relaunchArguments(argv: readonly string[]): string[] {
   return [...argv.slice(1).filter(arg => arg !== '--safe-mode'), '--safe-mode']
