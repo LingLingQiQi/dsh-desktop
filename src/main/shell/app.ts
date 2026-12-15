@@ -1608,10 +1608,10 @@ async function main(): Promise<void> {
   backendReady = true
   if (hostUrl() === undefined) throw new Error('Desktop Host is unavailable')
   if (mobileBridge !== undefined) {
-    // 009 §5.8 #4: start the internet tunnel at app boot (24/7 stable hostname), not only when
-    // the pairing window opens (mobile-window.ts:84). Named config → stable hostname across restarts.
+    // 默认不在启动时开启 internet 隧道:cloudflared(Team ID 68WVV388M8)会被企业安全合规拦截,
+    // 每次启动都弹"该应用已被禁止使用"。保留 mobileBridge.start() 以支持 LAN 手机配对;
+    // 需要公网隧道时由配对窗口(mobile-window.ts:84)按需 toggleTunnel。
     void mobileBridge.start()
-      .then(() => mobileBridge.toggleTunnel(true))
       .catch((error: unknown) => { console.error(error) })
   }
   const opened = await loadDesktopPage(window, `${SCHEME}://app/`)
