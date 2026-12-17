@@ -80,18 +80,27 @@ function desktopNormalRows(): DesktopInsertRow[] {
  * Personal-agent overlay on the dsh-superagent bundle layer. The bundle inserts
  * dsh-superagent without stateDir (the profile must supply it, else the plugin
  * refuses to start) and inserts the desktop/office/github sources disabled; the
- * rows here supply stateDir and re-enable the sources. GitHub is enabled with a
- * dev stand-in gh because superagent setup's resolveDeployment probes run
- * unconditionally rather than being gated by the source's enabled flag, so the
- * stand-in config must be present for the orchestrator to activate; polling is
- * silenced separately at runtime via PUT source:github enabled=false.
+ * rows here supply stateDir and re-enable the desktop and office sources. The
+ * GitHub source stays disabled: superagent's setup checks the GitHub repository
+ * and CLI only once that source is enabled, so desktop requests route without a
+ * GitHub account.
+ *
+ * The TraeX bridge's own patch names a default model the Trae server has retired,
+ * so every request made with it fails. Two rows move the default to a model the
+ * server offers: the Max variant (`[1m]`) of DeepSeek-V4.1-Flash-1214 at reasoning
+ * effort `max`. `agent-default-model` is the model a Session with no model of its
+ * own uses. The bridge row names the same model so that the bridge adds the
+ * reasoning effort to requests for it; a patch row's `config` replaces the entry's
+ * config, and the bridge's other fields have defaults, so these two are all it needs.
  */
-function personalAgentConfigRows(stateDir: string, ghCliPath: string): DesktopPatchEntry[] {
+function personalAgentConfigRows(stateDir: string): DesktopPatchEntry[] {
+  const model = 'DeepSeek-V4.1-Flash-1214[1m]'
   return [
     { id: 'dsh-superagent', config: { stateDir } },
     { id: 'dsh-superagent-desktop', disabled: false },
     { id: 'dsh-superagent-office', disabled: false },
-    { id: 'dsh-superagent-github', disabled: false, config: { repository: 'local/stand-in', cli: ghCliPath } }
+    { id: 'agent-default-model', config: { provider: 'traex', model } },
+    { id: 'llm-traex-bridge', config: { defaultModel: model, defaultReasoningEffort: 'max' } }
   ]
 }
 
@@ -105,14 +114,13 @@ const WINDOWS_DEV_HMR_DISABLE_ENTRY: DesktopPatchEntry = {
 function desktopPatchEntries(
   mode: DesktopProductPatchMode,
   metadata?: unknown,
-  options?: { skipBlockingHmr?: boolean, personalAgent?: boolean, personalAgentStateDir?: string, personalAgentGhCli?: string }
+  options?: { skipBlockingHmr?: boolean, personalAgent?: boolean, personalAgentStateDir?: string }
 ): DesktopPatchEntry[] {
   const insertRows: DesktopInsertRow[] = mode === 'safe'
     ? [DESKTOP_CLIENT_UI_ROW]
     : [DESKTOP_CLIENT_UI_ROW, ...declaredHostPluginRows(metadata), ...desktopNormalRows()]
-  const personalAgentRows = options?.personalAgent === true && mode !== 'safe'
-    && options.personalAgentStateDir !== undefined && options.personalAgentGhCli !== undefined
-    ? personalAgentConfigRows(options.personalAgentStateDir, options.personalAgentGhCli)
+  const personalAgentRows = options?.personalAgent === true && mode !== 'safe' && options.personalAgentStateDir !== undefined
+    ? personalAgentConfigRows(options.personalAgentStateDir)
     : []
   return [
     ...DESKTOP_PRODUCT_PATCH_BASE_ENTRIES,
@@ -136,7 +144,7 @@ export async function writeDesktopProductPatch(
   dshHome: string,
   mode: DesktopProductPatchMode = 'desktop',
   metadata?: unknown,
-  options?: { skipBlockingHmr?: boolean, personalAgent?: boolean, personalAgentStateDir?: string, personalAgentGhCli?: string }
+  options?: { skipBlockingHmr?: boolean, personalAgent?: boolean, personalAgentStateDir?: string }
 ): Promise<string> {
   await mkdir(dshHome, { recursive: true })
   const path = join(dshHome, 'desktop-product.patch.yml')

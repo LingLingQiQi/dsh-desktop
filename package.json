@@ -600,5 +600,13 @@
     "beforePack": "scripts/release/prepare-dmg-background.cjs",
     "afterPack": "scripts/release/after-pack.cjs",
     "afterSign": "scripts/release/notarize-macos.mjs"
+  },
+  "allowScripts": {
+    "node-pty@1.2.0-beta.15": true,
+    "koffi@3.1.5": true,
+    "@deepseek-ai/dsh-subprocess-local@0.2.3-alpha.4": true,
+    "protobufjs@7.6.6": true,
+    "esbuild@0.25.12": true,
+    "esbuild@0.28.2": true
   }
 }

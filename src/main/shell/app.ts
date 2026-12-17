@@ -793,9 +793,6 @@ async function main(): Promise<void> {
   const personalAgentStateDir = personalAgentBundle !== undefined
     ? (process.env.DSH_DESKTOP_PERSONAL_AGENT_STATE_DIR ?? join(app.getPath('home'), '.dsh-superagent-state'))
     : undefined
-  const personalAgentGhCli = personalAgentBundle !== undefined
-    ? join(personalAgentBundle, '.artifacts', 'dev-gh-standin.sh')
-    : undefined
   if (!safeMode) {
     try {
       await restoreLegacyModelLists(dshHome, (line) => console.warn(line))
@@ -812,39 +809,13 @@ async function main(): Promise<void> {
   const productPatch = await writeDesktopProductPatch(dshHome, safeMode ? 'safe' : 'desktop', readDesktopPackageMetadata(), {
     skipBlockingHmr: skipBlockingWindowsDevHmr(app.isPackaged, process.platform),
     personalAgent,
-    personalAgentStateDir,
-    personalAgentGhCli
+    personalAgentStateDir
   })
   const paths = resolveDesktopPaths(dshHome)
   const projectDir = safeMode ? await ensureSafeModeProfile(dshHome, 'desktop') : paths.profile
   const desktopStorage = new DesktopStorageManager(projectDir, {
     onError: (error, context) => { console.error(`[desktop-storage] ${context}:`, error) }
   })
-  if (personalAgent && personalAgentBundle !== undefined) {
-    try {
-      const declared = await ensurePersonalAgentBundleDeclaration(dshHome, personalAgentBundle)
-      await ensurePersonalAgentNpmrc(dshHome, bytedRegistryUrl())
-      if (declared) console.info('[desktop] personal agent bundle declared; installing profile dependencies')
-      const dshEntry = join(app.getAppPath(), 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js')
-      const pnpm = pnpmEntryPath(app.getAppPath(), existsSync)
-      if (!existsSync(dshEntry) || pnpm === undefined) {
-        console.error('[desktop] personal agent: bundled dsh or pnpm not found, skipping dependency install')
-      } else {
-        const result = await installProfileDependenciesDirectPnpm({
-          dshHome,
-          dshEntryPath: dshEntry,
-          nodeExecutablePath: electronNodeExecutable(process.execPath),
-          pnpmEntryPath: pnpm,
-          pnpmRunnerPath: pluginPnpmRunnerPath(app.getAppPath()),
-          hideConsoleBootstrapPath: packagedPagePath('windows-hide-console-import.mjs'),
-          profile: 'desktop'
-        })
-        if (!result.ok) console.error(`[desktop] personal agent dependency install failed: ${result.detail ?? 'unknown'}`)
-      }
-    } catch (error: unknown) {
-      console.error('[desktop] personal agent bundle setup failed:', error)
-    }
-  }
   flushOnClose = () => { desktopStorage.flushSync() }
   const runtimeDir = app.getAppPath()
   const hostEntry = fileURLToPath(new URL('./host.js', import.meta.url))
@@ -1109,6 +1080,33 @@ async function main(): Promise<void> {
       dshHome, runtimeDir, safeMode,
       note: line => { console.error(line); harnessLog.note(line) }
     })
+    // The Profile manifest is created by prepareDesktopProfileForHost, so the
+    // personal-agent bundles are declared and installed only after it runs.
+    if (personalAgent && personalAgentBundle !== undefined) {
+      try {
+        const declared = await ensurePersonalAgentBundleDeclaration(dshHome, personalAgentBundle)
+        await ensurePersonalAgentNpmrc(dshHome, bytedRegistryUrl())
+        if (declared) console.info('[desktop] personal agent bundle declared; installing profile dependencies')
+        const dshEntry = join(runtimeDir, 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js')
+        const pnpm = pnpmEntryPath(runtimeDir, existsSync)
+        if (!existsSync(dshEntry) || pnpm === undefined) {
+          console.error('[desktop] personal agent: bundled dsh or pnpm not found, skipping dependency install')
+        } else {
+          const result = await installProfileDependenciesDirectPnpm({
+            dshHome,
+            dshEntryPath: dshEntry,
+            nodeExecutablePath: electronNodeExecutable(process.execPath),
+            pnpmEntryPath: pnpm,
+            pnpmRunnerPath: pluginPnpmRunnerPath(runtimeDir),
+            hideConsoleBootstrapPath: packagedPagePath('windows-hide-console-import.mjs'),
+            profile: 'desktop'
+          })
+          if (!result.ok) console.error(`[desktop] personal agent dependency install failed: ${result.detail ?? 'unknown'}`)
+        }
+      } catch (error: unknown) {
+        console.error('[desktop] personal agent bundle setup failed:', error)
+      }
+    }
     if (!safeMode) {
       await startDesktopProduct({ userDataPath: app.getPath('userData'), dshHome, safeMode, version: app.getVersion() })
       if (!productWindowAttached) {

@@ -127,29 +127,36 @@ describe('explicit Desktop product plugin selection', () => {
     const byId = (entries: unknown[], id: string) =>
       entries.find(entry => (entry as { id?: string }).id === id)
     const stateDir = '/home/user/.dsh-superagent-state'
-    const ghCli = '/bundle/.artifacts/dev-gh-standin.sh'
 
     const home = await mkdtemp(join(tmpdir(), 'desktop-product-personal-'))
     try {
       const file = await writeDesktopProductPatch(home, 'desktop', declared, {
-        personalAgent: true, personalAgentStateDir: stateDir, personalAgentGhCli: ghCli
+        personalAgent: true, personalAgentStateDir: stateDir
       })
       const entries = loadOverlayPatches('test', file)
       // dsh-superagent gets the stateDir the bundle refuses to start without;
-      // the desktop/office/github sources the bundle inserts disabled are
-      // re-enabled here, with github pointed at a dev stand-in gh so the
-      // unconditional setup probe can succeed.
+      // the desktop/office sources the bundle inserts disabled are re-enabled
+      // here. The GitHub source is left as the bundle inserts it (disabled), so
+      // superagent's setup does not require a GitHub repository or account.
       expect(byId(entries, 'dsh-superagent')).toMatchObject({ id: 'dsh-superagent', config: { stateDir } })
       expect(byId(entries, 'dsh-superagent-desktop')).toMatchObject({ id: 'dsh-superagent-desktop', disabled: false })
       expect(byId(entries, 'dsh-superagent-office')).toMatchObject({ id: 'dsh-superagent-office', disabled: false })
-      expect(byId(entries, 'dsh-superagent-github')).toMatchObject({
-        id: 'dsh-superagent-github', disabled: false, config: { repository: 'local/stand-in', cli: ghCli }
+      expect(byId(entries, 'dsh-superagent-github')).toBeUndefined()
+      // The TraeX bridge's own default model has been retired by the Trae server. The default moves to a model the
+      // server offers, and the bridge adds the reasoning effort to requests for that model.
+      const model = 'DeepSeek-V4.1-Flash-1214[1m]'
+      expect(byId(entries, 'agent-default-model')).toEqual({ id: 'agent-default-model', config: { provider: 'traex', model } })
+      expect(byId(entries, 'llm-traex-bridge')).toEqual({
+        id: 'llm-traex-bridge', config: { defaultModel: model, defaultReasoningEffort: 'max' }
       })
 
       // Without the flag, none of the personal-agent rows are emitted.
       const plain = await writeDesktopProductPatch(home, 'desktop', declared)
       const plainEntries = loadOverlayPatches('test', plain)
-      expect(plainEntries.some(entry => (entry as { id?: string }).id?.startsWith('dsh-superagent'))).toBe(false)
+      const plainIds = plainEntries.map(entry => (entry as { id?: string }).id)
+      expect(plainIds.some(id => id?.startsWith('dsh-superagent'))).toBe(false)
+      expect(plainIds).not.toContain('agent-default-model')
+      expect(plainIds).not.toContain('llm-traex-bridge')
     } finally {
       await rm(home, { recursive: true, force: true })
     }
