@@ -31,11 +31,12 @@ it('uses Harness locale for every desktop client action and keeps registrations 
       createElement: (type, props, ...children) => ({ type, props, children }),
       useState: (initial) => [initial, vi.fn()]
     }
-    if (id === '@deepseek-ai/dsh-client-ui-primitives') return { MenuItemButton: 'menu-item' }
+    if (id === '@deepseek-ai/dsh-client-ui-primitives/client') return { MenuItemButton: 'menu-item' }
     throw new Error(id)
   })
   plugin.apply({
     effect: (setup) => { const dispose = setup(); if (dispose) effects.push(dispose) },
+    theme: { overrideTokens: () => () => undefined },
     locale: {
       register: (ns, messages) => { dictionaries.set(ns, messages); return () => dictionaries.delete(ns) },
       bind: (ns) => (key, params = {}) => {
@@ -91,11 +92,12 @@ async function mountUtilities(bridge) {
   })
   const plugin = definition.factory(id => {
     if (id === 'react') return React
-    if (id === '@deepseek-ai/dsh-client-ui-primitives') return { Tooltip: ({ children }) => children }
+    if (id === '@deepseek-ai/dsh-client-ui-primitives/client') return { Tooltip: ({ children }) => children }
     throw new Error(id)
   })
   plugin.apply({
     effect: setup => { const cleanup = setup(); if (cleanup) effects.push(cleanup) },
+    theme: { overrideTokens: () => () => undefined },
     locale: {
       register: (ns, messages) => { dictionaries.set(ns, messages); return () => dictionaries.delete(ns) },
       // Like Harness bind(), this function identity stays stable across switches.

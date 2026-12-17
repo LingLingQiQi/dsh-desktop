@@ -57,7 +57,21 @@ export interface SafeModeBackupViewModel {
   deleteConfirm: string
 }
 
+export interface SafeModeProfileReport {
+  name: string
+  status: string
+  detail?: string
+  repairable?: boolean
+}
+
+export interface SafeModeProfileMaintenance {
+  reports: readonly SafeModeProfileReport[]
+  canInspect: boolean
+  canRepair: boolean
+}
+
 export interface SafeModeViewModel {
+  profileMaintenance?: SafeModeProfileMaintenance
   locale: SafeModeLocale
   brand: string
   badge: string
@@ -144,6 +158,7 @@ export function buildSafeModeViewModel(options: {
   locale: SafeModeLocale
   productName?: string
   plugins: readonly string[]
+  profileMaintenance?: SafeModeProfileMaintenance
   disabledPlugins?: readonly string[]
   suspectedPlugins?: readonly string[]
   issues?: readonly ProfileCompatibilityIssue[]
@@ -380,6 +395,7 @@ export function buildSafeModeViewModel(options: {
   if (options.locale === 'zh') {
     return {
       locale: 'zh',
+      profileMaintenance: options.profileMaintenance,
       brand: options.productName ?? 'DSH Desktop',
       badge: '安全模式',
       heading: '',
@@ -422,6 +438,7 @@ export function buildSafeModeViewModel(options: {
 
   return {
     locale: 'en',
+    profileMaintenance: options.profileMaintenance,
     brand: options.productName ?? 'DSH Desktop',
     badge: 'Safe Mode',
     heading: '',
